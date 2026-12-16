@@ -16,29 +16,29 @@ from sklearn.svm import SVC, SVR
 
 # Configuration de la page
 st.set_page_config(
-    page_title="Benchmark & Prédiction Électrification (CAPEX / LCOE)",
+    page_title="Outil d'Aide à la Décision — Électrification Rurale",
     page_icon="⚡",
     layout="wide",
 )
 
-st.title("⚡ Outil d'Aide à la Décision — Électrification & Dimensionnement")
+st.title("⚡ Outil d'Aide à la Décision — Électrification Rurale (CAPEX / LCOE)")
 st.markdown(
-    "Évaluation comparative des modèles de Machine Learning (Classification & Régression) "
-    "et simulation prédictive sur les bases **CAPEX** et **LCOE**."
+    "Évaluation comparative des modèles de Machine Learning, simulation unitaire "
+    "et **planification par lot sur liste de villages**."
 )
 
-# Fichiers par défaut présents dans le dépôt
+# Fichiers d'entraînement par défaut
 DEFAULT_FILES = {
     "Base CAPEX (Base entrainement selon CAPEX.xlsx)": "Base entrainement selon CAPEX.xlsx",
     "Base LCOE (Base entrainement selon LCOE.xlsx)": "Base entrainement selon LCOE.xlsx",
 }
 
-# --- BARRE LATÉRALE : CHARGEMENT & PARAMÈTRES ---
+# --- BARRE LATÉRALE : CHARGEMENT DE LA BASE D'ENTRAÎNEMENT & HYPERPARAMÈTRES ---
 with st.sidebar:
-    st.header("📁 1. Source des données")
+    st.header("📁 1. Base d'entraînement (Modèles)")
     mode_source = st.radio(
-        "Mode de chargement :",
-        ["Fichiers du dépôt GitHub", "Importer un fichier Excel (.xlsx)"],
+        "Source de la base d'entraînement :",
+        ["Fichiers du dépôt GitHub", "Importer une base Excel (.xlsx)"],
     )
 
     df = None
@@ -55,31 +55,73 @@ with st.sidebar:
             df = pd.read_excel(chemin_fichier, sheet_name=feuille)
         else:
             st.warning(
-                f"Le fichier `{chemin_fichier}` est introuvable dans le répertoire courant. "
-                "Veuillez l'ajouter au dépôt ou utiliser l'option d'importation ci-dessus."
+                f"Le fichier `{chemin_fichier}` est introuvable dans le répertoire. "
+                "Importez-le via l'option ci-dessus."
             )
     else:
-        uploaded_file = st.file_uploader("Choisir un fichier Excel", type=["xlsx", "xls"])
-        if uploaded_file is not None:
-            xls = pd.ExcelFile(uploaded_file)
+        uploaded_train = st.file_uploader(
+            "Choisir le fichier d'entraînement", type=["xlsx", "xls"], key="train_file"
+        )
+        if uploaded_train is not None:
+            xls = pd.ExcelFile(uploaded_train)
             feuille = st.selectbox("Feuille Excel :", xls.sheet_names)
-            df = pd.read_excel(uploaded_file, sheet_name=feuille)
-            nom_base = uploaded_file.name
+            df = pd.read_excel(uploaded_train, sheet_name=feuille)
+            nom_base = uploaded_train.name
 
     st.divider()
-    st.header("⚙️ 2. Hyperparamètres")
+    st.header("⚙️ 2. Hyperparamètres ML")
     n_estimators = st.slider("Nombre d'arbres (RF / ExtraTrees)", 50, 500, 200, step=50)
     max_depth = st.slider("Profondeur maximale (max_depth)", 2, 20, 6)
     svc_c = st.number_input("Paramètre C (SVC)", min_value=0.1, max_value=100.0, value=10.0)
     svr_c = st.number_input("Paramètre C (SVR)", min_value=1.0, max_value=500.0, value=100.0)
 
 
+def construire_modeles_clf(n_est, m_depth, c_svc):
+    return {
+        "Random Forest": RandomForestClassifier(
+            n_estimators=n_est,
+            max_depth=m_depth,
+            class_weight="balanced",
+            random_state=42,
+        ),
+        "ExtraTrees": ExtraTreesClassifier(
+            n_estimators=n_est,
+            max_depth=m_depth,
+            class_weight="balanced",
+            random_state=42,
+        ),
+        "SVC (RBF)": make_pipeline(
+            StandardScaler(),
+            SVC(
+                C=c_svc,
+                gamma="scale",
+                class_weight="balanced",
+                random_state=42,
+            ),
+        ),
+    }
+
+
+def construire_modeles_reg(n_est, m_depth, c_svr):
+    return {
+        "Random Forest": RandomForestRegressor(
+            n_estimators=n_est, max_depth=m_depth, random_state=42
+        ),
+        "Ridge": make_pipeline(StandardScaler(), Ridge(alpha=1.0)),
+        "SVR (RBF)": make_pipeline(
+            StandardScaler(), SVR(kernel="rbf", C=c_svr, epsilon=0.1)
+        ),
+    }
+
+
 @st.cache_data(show_spinner="Évaluation des modèles en cours (Validation croisée)...")
 def evaluer_modeles(dataframe, n_est, m_depth, c_svc, c_svr):
-    """Exécute la validation croisée pour la classification et la régression."""
+    """Exécute la validation croisée et identifie les meilleurs modèles par cible."""
     X = dataframe.iloc[:, [1, 2, 3]]
     resultats_clf = []
     resultats_reg = []
+    meilleurs_clf = {}
+    meilleurs_reg = {}
 
     # 1) Classification : Col 5 (indice 4) et Col 13 (indice 12)
     indices_clf = [i for i in [4, 12] if i < dataframe.shape[1]]
@@ -94,40 +136,22 @@ def evaluer_modeles(dataframe, n_est, m_depth, c_svc, c_svr):
             else KFold(n_splits=3, shuffle=True, random_state=42)
         )
 
-        modeles_clf = {
-            "Random Forest": RandomForestClassifier(
-                n_estimators=n_est,
-                max_depth=m_depth,
-                class_weight="balanced",
-                random_state=42,
-            ),
-            "ExtraTrees": ExtraTreesClassifier(
-                n_estimators=n_est,
-                max_depth=m_depth,
-                class_weight="balanced",
-                random_state=42,
-            ),
-            "SVC (RBF)": make_pipeline(
-                StandardScaler(),
-                SVC(
-                    C=c_svc,
-                    gamma="scale",
-                    class_weight="balanced",
-                    random_state=42,
-                ),
-            ),
-        }
+        modeles_clf = construire_modeles_clf(n_est, m_depth, c_svc)
+        scores_cible = {}
 
         for nom, clf in modeles_clf.items():
             f1 = cross_val_score(clf, X, y, cv=cv, scoring="f1_weighted")
+            mean_f1 = float(f1.mean())
+            scores_cible[nom] = mean_f1
             resultats_clf.append(
                 {
                     "Variable Cible": cible,
                     "Modèle": nom,
-                    "F1_pondéré (Moyenne)": round(float(f1.mean()), 4),
+                    "F1_pondéré (Moyenne)": round(mean_f1, 4),
                     "Écart-type (+/-)": round(float(f1.std()), 4),
                 }
             )
+        meilleurs_clf[cible] = max(scores_cible, key=scores_cible.get)
 
     # 2) Régression : colonnes numériques à partir de la colonne 6 (indice 5)
     kf = KFold(n_splits=5, shuffle=True, random_state=42)
@@ -137,21 +161,13 @@ def evaluer_modeles(dataframe, n_est, m_depth, c_svc, c_svr):
         cible = dataframe.columns[idx_col]
         y = dataframe.iloc[:, idx_col].astype(float)
 
-        modeles_reg = {
-            "Random Forest": RandomForestRegressor(
-                n_estimators=n_est, max_depth=m_depth, random_state=42
-            ),
-            "Ridge": make_pipeline(StandardScaler(), Ridge(alpha=1.0)),
-            "SVR (RBF)": make_pipeline(
-                StandardScaler(), SVR(kernel="rbf", C=c_svr, epsilon=0.1)
-            ),
-        }
-
+        modeles_reg = construire_modeles_reg(n_est, m_depth, c_svr)
         scores = {
             nom: float(cross_val_score(reg, X, y, cv=kf, scoring="r2").mean())
             for nom, reg in modeles_reg.items()
         }
         meilleur = max(scores, key=scores.get)
+        meilleurs_reg[cible] = meilleur
         resultats_reg.append(
             {
                 "Variable Cible": cible,
@@ -163,13 +179,106 @@ def evaluer_modeles(dataframe, n_est, m_depth, c_svc, c_svr):
             }
         )
 
-    return pd.DataFrame(resultats_clf), pd.DataFrame(resultats_reg)
+    return (
+        pd.DataFrame(resultats_clf),
+        pd.DataFrame(resultats_reg),
+        meilleurs_clf,
+        meilleurs_reg,
+    )
+
+
+def executer_predictions_lot(
+    df_train,
+    df_villages_in,
+    col_village,
+    col_pop,
+    col_menage,
+    col_dist,
+    meilleurs_clf,
+    meilleurs_reg,
+    strategie_modele,
+    n_est,
+    m_depth,
+    c_svc,
+    c_svr,
+):
+    """Entraîne les modèles sur df_train et prédit toutes les sorties pour df_villages_in."""
+    X_train = df_train.iloc[:, [1, 2, 3]].copy()
+    noms_features = list(X_train.columns)
+
+    # Préparation de la matrice d'entrée alignée sur les noms de colonnes d'entraînement
+    X_pred = pd.DataFrame(
+        {
+            noms_features[0]: pd.to_numeric(df_villages_in[col_pop], errors="coerce"),
+            noms_features[1]: pd.to_numeric(df_villages_in[col_menage], errors="coerce"),
+            noms_features[2]: pd.to_numeric(df_villages_in[col_dist], errors="coerce"),
+        }
+    )
+
+    df_out = pd.DataFrame(
+        {
+            "Nom village": df_villages_in[col_village].astype(str),
+            "Population": X_pred[noms_features[0]],
+            "Ménage": X_pred[noms_features[1]],
+            "Distance au réseau": X_pred[noms_features[2]],
+        }
+    )
+
+    # Vérifier les valeurs manquantes
+    masque_valide = ~X_pred.isna().any(axis=1)
+    if not masque_valide.all():
+        st.warning(
+            f"⚠️ {(~masque_valide).sum()} ligne(s) contiennent des valeurs non numériques ou manquantes "
+            "et seront ignorées lors de la prédiction."
+        )
+
+    X_pred_valide = X_pred[masque_valide]
+    if X_pred_valide.empty:
+        return df_out
+
+    # 1) Classification : Col 5 (indice 4) et Col 13 (indice 12)
+    indices_clf = [i for i in [4, 12] if i < df_train.shape[1]]
+    for idx_col in indices_clf:
+        cible = df_train.columns[idx_col]
+        le = LabelEncoder()
+        y_enc = le.fit_transform(df_train.iloc[:, idx_col].astype(str))
+
+        modeles_clf = construire_modeles_clf(n_est, m_depth, c_svc)
+        nom_choisi = (
+            meilleurs_clf.get(cible, "Random Forest")
+            if strategie_modele == "Meilleur modèle par cible (Auto)"
+            else "Random Forest"
+        )
+        clf = modeles_clf[nom_choisi]
+        clf.fit(X_train, y_enc)
+        preds = le.inverse_transform(clf.predict(X_pred_valide))
+        df_out.loc[masque_valide, f"{cible} [{nom_choisi}]"] = preds
+
+    # 2) Régression : colonnes numériques à partir de la colonne 6 (indice 5)
+    for idx_col in range(5, df_train.shape[1]):
+        if not pd.api.types.is_numeric_dtype(df_train.iloc[:, idx_col]):
+            continue
+        cible = df_train.columns[idx_col]
+        y_reg = df_train.iloc[:, idx_col].astype(float)
+
+        modeles_reg = construire_modeles_reg(n_est, m_depth, c_svr)
+        nom_choisi = (
+            meilleurs_reg.get(cible, "Random Forest")
+            if strategie_modele == "Meilleur modèle par cible (Auto)"
+            else "Random Forest"
+        )
+        reg = modeles_reg[nom_choisi]
+        reg.fit(X_train, y_reg)
+        preds_num = reg.predict(X_pred_valide)
+        df_out.loc[masque_valide, f"{cible} [{nom_choisi}]"] = np.round(preds_num, 4)
+
+    return df_out
 
 
 # --- CORPS PRINCIPAL DE L'APPLICATION ---
 if df is not None:
     if df.shape[1] < 5:
-        st.error("Le fichier sélectionné doit contenir au moins 5 colonnes.")
+        st.error("La base d'entraînement sélectionnée doit contenir au moins 5 colonnes.")
         st.stop()
 
     cols_entree = list(df.columns[[1, 2, 3]])
@@ -178,143 +287,9 @@ if df is not None:
         f"**Variables d'entrée (X) :** `{cols_entree[0]}`, `{cols_entree[1]}`, `{cols_entree[2]}`"
     )
 
-    tab_bench, tab_sim, tab_data = st.tabs(
-        [
-            "📊 Benchmark & Évaluation (CV)",
-            "🔮 Simulateur / Prédiction",
-            "📋 Aperçu des données",
-        ]
+    # Évaluation en cache pour alimenter à la fois le benchmark et le choix auto des meilleurs modèles
+    df_clf, df_reg, meilleurs_clf, meilleurs_reg = evaluer_modeles(
+        df, n_estimators, max_depth, svc_c, svr_c
     )
 
-    # =========================================================================
-    # ONGLET 1 : BENCHMARK & ÉVALUATION
-    # =========================================================================
-    with tab_bench:
-        df_clf, df_reg = evaluer_modeles(df, n_estimators, max_depth, svc_c, svr_c)
-
-        col1, col2 = st.columns(2)
-        with col1:
-            st.subheader("🎯 Classification (Technologie & Puissance)")
-            if not df_clf.empty:
-                st.dataframe(df_clf, use_container_width=True, hide_index=True)
-                pivot_clf = df_clf.pivot(
-                    index="Variable Cible",
-                    columns="Modèle",
-                    values="F1_pondéré (Moyenne)",
-                )
-                st.bar_chart(pivot_clf)
-            else:
-                st.warning("Colonnes cibles de classification (indices 4 et 12) non trouvées.")
-
-        with col2:
-            st.subheader("📈 Régression (Variables techniques & économiques)")
-            if not df_reg.empty:
-                st.dataframe(df_reg, use_container_width=True, hide_index=True)
-                chart_reg = df_reg.set_index("Variable Cible")[
-                    ["R² Random Forest", "R² Ridge", "R² SVR (RBF)"]
-                ]
-                st.bar_chart(chart_reg)
-            else:
-                st.warning("Aucune colonne numérique trouvée à partir de la colonne 6.")
-
-        # Bouton d'exportation Excel des résultats du benchmark
-        buffer = io.BytesIO()
-        with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-            if not df_clf.empty:
-                df_clf.to_excel(writer, sheet_name="Classification", index=False)
-            if not df_reg.empty:
-                df_reg.to_excel(writer, sheet_name="Regression", index=False)
-
-        st.download_button(
-            label="📥 Télécharger le rapport complet d'évaluation (.xlsx)",
-            data=buffer.getvalue(),
-            file_name=f"Resultats_Benchmark_{nom_base}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
-
-    # =========================================================================
-    # ONGLET 2 : SIMULATEUR / PRÉDICTION EN DIRECT
-    # =========================================================================
-    with tab_sim:
-        st.subheader("🔮 Prédiction sur un nouveau cas d'étude")
-        st.markdown(
-            "Renseignez les trois paramètres d'entrée pour obtenir les prédictions "
-            "à partir des modèles entraînés sur l'ensemble de la base active."
-        )
-
-        X_full = df.iloc[:, [1, 2, 3]]
-        valeurs_saisies = {}
-
-        with st.form("form_prediction"):
-            c_in1, c_in2, c_in3 = st.columns(3)
-            for idx, (col_ui, col_name) in enumerate(zip([c_in1, c_in2, c_in3], cols_entree)):
-                serie = X_full[col_name]
-                with col_ui:
-                    if pd.api.types.is_numeric_dtype(serie):
-                        val_med = float(serie.median())
-                        valeurs_saisies[col_name] = st.number_input(
-                            f"{col_name}",
-                            value=val_med,
-                            format="%.2f",
-                        )
-                    else:
-                        options = sorted(serie.dropna().astype(str).unique().tolist())
-                        valeurs_saisies[col_name] = st.selectbox(f"{col_name}", options)
-
-            lancer_pred = st.form_submit_button("Lancer la prédiction", type="primary")
-
-        if lancer_pred:
-            X_new = pd.DataFrame([valeurs_saisies])
-
-            st.markdown("### Résultats de la prédiction")
-            # 1. Prédictions de classification
-            indices_clf = [i for i in [4, 12] if i < df.shape[1]]
-            if indices_clf:
-                cols_res_clf = st.columns(len(indices_clf))
-                for col_ui, idx_col in zip(cols_res_clf, indices_clf):
-                    cible = df.columns[idx_col]
-                    le = LabelEncoder()
-                    y_enc = le.fit_transform(df.iloc[:, idx_col].astype(str))
-                    clf = RandomForestClassifier(
-                        n_estimators=n_estimators,
-                        max_depth=max_depth,
-                        class_weight="balanced",
-                        random_state=42,
-                    )
-                    clf.fit(X_full, y_enc)
-                    pred_label = le.inverse_transform(clf.predict(X_new))[0]
-                    col_ui.metric(label=cible, value=str(pred_label))
-
-            # 2. Prédictions de régression
-            res_reg_pred = []
-            for idx_col in range(5, df.shape[1]):
-                if not pd.api.types.is_numeric_dtype(df.iloc[:, idx_col]):
-                    continue
-                cible = df.columns[idx_col]
-                y_reg = df.iloc[:, idx_col].astype(float)
-                reg = RandomForestRegressor(
-                    n_estimators=n_estimators, max_depth=max_depth, random_state=42
-                )
-                reg.fit(X_full, y_reg)
-                pred_val = float(reg.predict(X_new)[0])
-                res_reg_pred.append({"Indicateur": cible, "Valeur Prédite": round(pred_val, 4)})
-
-            if res_reg_pred:
-                st.dataframe(
-                    pd.DataFrame(res_reg_pred), use_container_width=True, hide_index=True
-                )
-
-    # =========================================================================
-    # ONGLET 3 : APERÇU DES DONNÉES
-    # =========================================================================
-    with tab_data:
-        st.subheader("📋 Données sources")
-        st.dataframe(df, use_container_width=True)
-        st.subheader("📊 Statistiques descriptives")
-        st.dataframe(df.describe(), use_container_width=True)
-
-else:
-    st.info(
-        "👈 Veuillez sélectionner une base de données existante ou importer un fichier Excel "
-        "dans le panneau latéral pour démarrer l'analyse."
-    )
+    tab_batch, tab_sim, tab_bench, tab_data = st.tabs(
