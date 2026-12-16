@@ -1,10 +1,9 @@
 import io
 import os
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
-import /usr/local/bin/python -m pip install --upgrade pip
-/usr/local/bin/python -m pip install streamlit pandas numpy scikit-learn openpyxl as sk
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import (
     ExtraTreesClassifier,
@@ -27,8 +26,8 @@ st.set_page_config(
 
 st.title("⚡ Outil d'Aide à la Décision — Électrification Rurale (CAPEX / LCOE)")
 st.markdown(
-    "Évaluation comparative des modèles de Machine Learning, simulation unitaire "
-    "et **planification par lot sur liste de villages**."
+    "Évaluation comparative des modèles de Machine Learning, simulation unitaire, "
+    "**planification par lot** et **analyse croisée / sensibilité**."
 )
 
 DEFAULT_FILES = {
@@ -371,7 +370,6 @@ def evaluer_modeles_v2(
 
     masque_x_valide = ~X.isna().all(axis=1)
 
-    # 1) Classification : Col 5 (indice 4) et Col 13 (indice 12)
     indices_clf = [i for i in [4, 12] if i < dataframe.shape[1]]
     for idx_col in indices_clf:
         cible = str(dataframe.columns[idx_col])
@@ -427,7 +425,6 @@ def evaluer_modeles_v2(
             )
         meilleurs_clf[cible] = max(scores_cible, key=scores_cible.get)
 
-    # 2) Régression : colonnes numériques à partir de la colonne 6 (indice 5)
     for idx_col in range(5, dataframe.shape[1]):
         cible = str(dataframe.columns[idx_col])
         y_serie = pd.to_numeric(
@@ -537,7 +534,6 @@ def executer_predictions_lot(
     if X_pred_valide.empty:
         return df_out
 
-    # 1) Classification
     indices_clf = [i for i in [4, 12] if i < df_train.shape[1]]
     for idx_col in indices_clf:
         cible = str(df_train.columns[idx_col])
@@ -567,7 +563,6 @@ def executer_predictions_lot(
         preds = le.inverse_transform(clf.predict(X_pred_valide))
         df_out.loc[masque_valide, f"{cible} [{nom_choisi}]"] = preds
 
-    # 2) Régression
     for idx_col in range(5, df_train.shape[1]):
         cible = str(df_train.columns[idx_col])
         y_serie = pd.to_numeric(
@@ -599,6 +594,69 @@ def executer_predictions_lot(
     return df_out
 
 
+@st.cache_data(show_spinner="Entraînement des modèles pour l'analyse croisée et de sensibilité...")
+def preparer_modele_sensibilite(
+    dataframe: pd.DataFrame,
+    cible_col: str,
+    est_classification: bool,
+    n_est: int,
+    m_depth: int,
+    c_svc: float,
+    c_svr: float,
+    meilleur_nom: str,
+):
+    """Entraîne le modèle sélectionné sur la variable cible choisie et retourne les données utiles."""
+    X_full = _preparer_X(dataframe)
+    cols_prep = list(X_full.columns)
+    col_pop_p, col_men_p, col_dist_p = cols_prep[0], cols_prep[1], cols_prep[2]
+
+    # Ratio ménages / population moyen pour ajuster automatiquement le ménage si la population varie
+    pop_s = pd.to_numeric(X_full[col_pop_p], errors="coerce")
+    men_s = pd.to_numeric(X_full[col_men_p], errors="coerce")
+    dist_s = pd.to_numeric(X_full[col_dist_p], errors="coerce")
+
+    valid_ratio = (pop_s > 0) & men_s.notna()
+    ratio_men_pop = float((men_s[valid_ratio] / pop_s[valid_ratio]).median()) if valid_ratio.any() else 0.11
+
+    serie_y = dataframe[cible_col]
+    if est_classification:
+        masque = (
+            ~X_full.isna().all(axis=1)
+            & serie_y.notna()
+            & (serie_y.astype(str).str.strip() != "")
+            & (serie_y.astype(str).str.lower() != "nan")
+        )
+        X_tr = X_full.loc[masque]
+        y_raw = serie_y.loc[masque].astype(str).str.strip()
+        le = LabelEncoder()
+        y_enc = le.fit_transform(y_raw)
+        model = construire_modeles_clf(X_tr, n_est, m_depth, c_svc)[meilleur_nom]
+        model.fit(X_tr, y_enc)
+    else:
+        y_num = pd.to_numeric(
+            serie_y.astype(str).str.replace(",", ".", regex=False).str.strip(),
+            errors="coerce",
+        ).replace([np.inf, -np.inf], np.nan)
+        masque = ~X_full.isna().all(axis=1) & y_num.notna()
+        X_tr = X_full.loc[masque]
+        y_enc = y_num.loc[masque].astype(float)
+        le = None
+        model = construire_modeles_reg(X_tr, n_est, m_depth, c_svr)[meilleur_nom]
+        model.fit(X_tr, y_enc)
+
+    return {
+        "model": model,
+        "le": le,
+        "X_full": X_full,
+        "cols_prep": cols_prep,
+        "pop_s": pop_s,
+        "men_s": men_s,
+        "dist_s": dist_s,
+        "y_clean": serie_y.loc[masque],
+        "ratio_men_pop": ratio_men_pop,
+    }
+
+
 # --- CORPS PRINCIPAL ---
 if df is not None:
     if df.shape[1] < 5:
@@ -620,17 +678,18 @@ if df is not None:
             for msg in avertissements:
                 st.write(f"- {msg}")
 
-    tab_batch, tab_sim, tab_bench, tab_data = st.tabs(
+    tab_batch, tab_sim, tab_croise, tab_bench, tab_data = st.tabs(
         [
             "📂 Prédiction par lot (Fichier Villages)",
             "🔮 Simulateur Unitaire",
+            "📈 Graphiques Croisés & Sensibilité",
             "📊 Benchmark & Évaluation (CV)",
             "📋 Base d'entraînement",
         ]
     )
 
     # =========================================================================
-    # ONGLET 1 : PRÉDICTION PAR LOT (NOM VILLAGE ; POPULATION ; MÉNAGE ; DISTANCE)
+    # ONGLET 1 : PRÉDICTION PAR LOT
     # =========================================================================
     with tab_batch:
         st.subheader("📂 Chargement d'une liste de villages à électrifier")
@@ -888,7 +947,323 @@ if df is not None:
                 )
 
     # =========================================================================
-    # ONGLET 3 : BENCHMARK & ÉVALUATION (CV)
+    # ONGLET 3 : GRAPHIQUES CROISÉS & TEST DE SENSIBILITÉ (CURSEURS)
+    # =========================================================================
+    with tab_croise:
+        st.subheader("📈 Graphiques croisés des sorties vs Population & Distance au réseau")
+        st.markdown(
+            "Explorez l'évolution d'une variable de sortie en fonction de la **Population** "
+            "et de la **Distance au réseau**, puis testez la **sensibilité** à l'aide des curseurs."
+        )
+
+        # Liste des variables de sortie disponibles (régression numérique + classification)
+        cibles_reg_dispo = []
+        for idx_col in range(5, df.shape[1]):
+            c_nom = str(df.columns[idx_col])
+            s_num = pd.to_numeric(
+                df.iloc[:, idx_col]
+                .astype(str)
+                .str.replace(",", ".", regex=False)
+                .str.strip(),
+                errors="coerce",
+            )
+            if s_num.notna().sum() >= 4:
+                cibles_reg_dispo.append(c_nom)
+
+        cibles_clf_dispo = [
+            str(df.columns[i])
+            for i in [4, 12]
+            if i < df.shape[1] and df.iloc[:, i].dropna().nunique() >= 2
+        ]
+
+        options_sorties = cibles_reg_dispo + cibles_clf_dispo
+        if not options_sorties:
+            st.warning("Aucune variable de sortie exploitable détectée pour les graphiques croisés.")
+        else:
+            col_sel1, col_sel2 = st.columns([2, 1])
+            cible_choisie = col_sel1.selectbox(
+                "Variable de sortie à analyser :", options_sorties, key="cible_sensibilite"
+            )
+            est_clf = cible_choisie in cibles_clf_dispo
+            meilleur_nom = (
+                meilleurs_clf.get(cible_choisie, "Random Forest")
+                if est_clf
+                else meilleurs_reg.get(cible_choisie, "Random Forest")
+            )
+            col_sel2.metric("Modèle utilisé", meilleur_nom)
+
+            pack = preparer_modele_sensibilite(
+                df,
+                cible_choisie,
+                est_clf,
+                n_estimators,
+                max_depth,
+                svc_c,
+                svr_c,
+                meilleur_nom,
+            )
+
+            pop_s = pack["pop_s"]
+            men_s = pack["men_s"]
+            dist_s = pack["dist_s"]
+            cols_prep = pack["cols_prep"]
+            model_sens = pack["model"]
+            le_sens = pack["le"]
+            ratio_mp = pack["ratio_men_pop"]
+
+            # --- CURSEURS DE TEST DE SENSIBILITÉ ---
+            st.markdown("### 🎛️ Curseurs de test de sensibilité")
+            cur1, cur2, cur3 = st.columns(3)
+            delta_pop_pct = cur1.slider(
+                "Variation Population (%)", min_value=-50, max_value=100, value=0, step=5
+            )
+            delta_dist_pct = cur2.slider(
+                "Variation Distance au réseau (%)", min_value=-50, max_value=100, value=0, step=5
+            )
+            dist_reference = cur3.slider(
+                "Distance réseau de référence (courbe vs Population, km)",
+                min_value=0.5,
+                max_value=max(10.0, float(dist_s.quantile(0.95)) if dist_s.notna().any() else 30.0),
+                value=float(np.clip(dist_s.median() if dist_s.notna().any() else 5.0, 0.5, 50.0)),
+                step=0.5,
+            )
+
+            fact_pop = 1.0 + delta_pop_pct / 100.0
+            fact_dist = 1.0 + delta_dist_pct / 100.0
+
+            pop_min = max(50.0, float(pop_s.min()) if pop_s.notna().any() else 100.0)
+            pop_max = max(pop_min + 200.0, float(pop_s.max()) if pop_s.notna().any() else 3000.0)
+            dist_min = 0.2
+            dist_max = max(5.0, float(dist_s.max()) if dist_s.notna().any() else 25.0)
+
+            grille_pop = np.linspace(pop_min, pop_max, 50)
+            grille_dist = np.linspace(dist_min, dist_max, 50)
+
+            # 1) Courbe de sensibilité vs Population (à distance de référence ajustée)
+            dist_fixe_sens = max(0.1, dist_reference * fact_dist)
+            df_courbe_pop = pd.DataFrame(
+                {
+                    cols_prep[0]: grille_pop * fact_pop,
+                    cols_prep[1]: np.maximum(5.0, grille_pop * fact_pop * ratio_mp),
+                    cols_prep[2]: np.full_like(grille_pop, dist_fixe_sens),
+                }
+            )
+
+            # 2) Courbe de sensibilité vs Distance au réseau (à population médiane ajustée)
+            pop_med_base = float(pop_s.median()) if pop_s.notna().any() else 1000.0
+            pop_fixe_sens = max(50.0, pop_med_base * fact_pop)
+            df_courbe_dist = pd.DataFrame(
+                {
+                    cols_prep[0]: np.full_like(grille_dist, pop_fixe_sens),
+                    cols_prep[1]: np.full_like(grille_dist, max(5.0, pop_fixe_sens * ratio_mp)),
+                    cols_prep[2]: grille_dist * fact_dist,
+                }
+            )
+
+            # --- AFFICHAGE DES GRAPHIQUES CROISÉS ---
+            st.markdown("### 📊 Graphiques croisés : Sortie en fonction de la Population & de la Distance")
+            g1, g2 = st.columns(2)
+
+            if not est_clf:
+                # Courbes de référence (0 % de variation) pour comparaison directe sur le même axe
+                df_ref_pop = pd.DataFrame(
+                    {
+                        cols_prep[0]: grille_pop,
+                        cols_prep[1]: np.maximum(5.0, grille_pop * ratio_mp),
+                        cols_prep[2]: np.full_like(grille_pop, dist_reference),
+                    }
+                )
+                df_ref_dist = pd.DataFrame(
+                    {
+                        cols_prep[0]: np.full_like(grille_dist, pop_med_base),
+                        cols_prep[1]: np.full_like(grille_dist, max(5.0, pop_med_base * ratio_mp)),
+                        cols_prep[2]: grille_dist,
+                    }
+                )
+
+                y_ref_pop = model_sens.predict(df_ref_pop)
+                y_ref_dist = model_sens.predict(df_ref_dist)
+                y_pred_pop = model_sens.predict(df_courbe_pop)
+                y_pred_dist = model_sens.predict(df_courbe_dist)
+                y_obs_num = pd.to_numeric(
+                    pack["y_clean"].astype(str).str.replace(",", ".", regex=False).str.strip(),
+                    errors="coerce",
+                )
+
+                with g1:
+                    fig1, ax1 = plt.subplots(figsize=(6.5, 4.2))
+                    ax1.scatter(
+                        pop_s, y_obs_num, alpha=0.30, color="#64748b", label="Observations base"
+                    )
+                    ax1.plot(
+                        grille_pop,
+                        y_ref_pop,
+                        color="#94a3b8",
+                        linestyle="--",
+                        linewidth=1.8,
+                        label=f"Base 0% (Dist={dist_reference:.1f} km)",
+                    )
+                    ax1.plot(
+                        grille_pop * fact_pop,
+                        y_pred_pop,
+                        color="#2563eb",
+                        linewidth=2.5,
+                        label=f"Sensibilité (Pop {delta_pop_pct:+d}%, Dist={dist_fixe_sens:.1f} km)",
+                    )
+                    ax1.set_title(f"{cible_choisie} vs {cols_entree[0]}")
+                    ax1.set_xlabel(cols_entree[0])
+                    ax1.set_ylabel(cible_choisie)
+                    ax1.legend(fontsize=8)
+                    ax1.grid(True, linestyle="--", alpha=0.4)
+                    st.pyplot(fig1)
+                    plt.close(fig1)
+
+                with g2:
+                    fig2, ax2 = plt.subplots(figsize=(6.5, 4.2))
+                    ax2.scatter(
+                        dist_s, y_obs_num, alpha=0.30, color="#64748b", label="Observations base"
+                    )
+                    ax2.plot(
+                        grille_dist,
+                        y_ref_dist,
+                        color="#94a3b8",
+                        linestyle="--",
+                        linewidth=1.8,
+                        label=f"Base 0% (Pop={pop_med_base:,.0f})",
+                    )
+                    ax2.plot(
+                        grille_dist * fact_dist,
+                        y_pred_dist,
+                        color="#dc2626",
+                        linewidth=2.5,
+                        label=f"Sensibilité (Dist {delta_dist_pct:+d}%, Pop={pop_fixe_sens:,.0f})",
+                    )
+                    ax2.set_title(f"{cible_choisie} vs {cols_entree[2]}")
+                    ax2.set_xlabel(cols_entree[2])
+                    ax2.set_ylabel(cible_choisie)
+                    ax2.legend(fontsize=8)
+                    ax2.grid(True, linestyle="--", alpha=0.4)
+                    st.pyplot(fig2)
+                    plt.close(fig2)
+
+                st.markdown("### 🗺️ Graphique croisé 2D (Population × Distance au réseau)")
+                P_grid, D_grid = np.meshgrid(
+                    np.linspace(pop_min * fact_pop, pop_max * fact_pop, 25),
+                    np.linspace(dist_min * fact_dist, dist_max * fact_dist, 25),
+                )
+                p_flat = P_grid.ravel()
+                d_flat = D_grid.ravel()
+                df_2d = pd.DataFrame(
+                    {
+                        cols_prep[0]: p_flat,
+                        cols_prep[1]: np.maximum(5.0, p_flat * ratio_mp),
+                        cols_prep[2]: d_flat,
+                    }
+                )
+                Z_2d = model_sens.predict(df_2d).reshape(P_grid.shape)
+
+                fig3, ax3 = plt.subplots(figsize=(8.0, 4.2))
+                hm = ax3.contourf(P_grid, D_grid, Z_2d, levels=15, cmap="YlGnBu")
+                cbar = plt.colorbar(hm, ax=ax3)
+                cbar.set_label(cible_choisie)
+                ax3.scatter(
+                    pop_s * fact_pop,
+                    dist_s * fact_dist,
+                    c="black",
+                    s=14,
+                    alpha=0.5,
+                    label="Villages (ajustés)",
+                )
+                ax3.set_title(f"Surface croisée : {cible_choisie} selon {cols_entree[0]} et {cols_entree[2]}")
+                ax3.set_xlabel(f"{cols_entree[0]} (variation {delta_pop_pct:+d}%)")
+                ax3.set_ylabel(f"{cols_entree[2]} (variation {delta_dist_pct:+d}%)")
+                ax3.legend(fontsize=8)
+                st.pyplot(fig3)
+                plt.close(fig3)
+
+            else:
+                # Classification : catégories prédites sur la grille Population et Distance
+                pred_pop_lbl = le_sens.inverse_transform(model_sens.predict(df_courbe_pop))
+                pred_dist_lbl = le_sens.inverse_transform(model_sens.predict(df_courbe_dist))
+                classes_uniques = list(dict.fromkeys(list(pred_pop_lbl) + list(pred_dist_lbl)))
+                map_cls = {c: idx for idx, c in enumerate(classes_uniques)}
+
+                with g1:
+                    fig1, ax1 = plt.subplots(figsize=(6.5, 4.2))
+                    ax1.step(
+                        grille_pop * fact_pop,
+                        [map_cls[v] for v in pred_pop_lbl],
+                        where="mid",
+                        color="#2563eb",
+                        linewidth=2.5,
+                    )
+                    ax1.set_yticks(range(len(classes_uniques)))
+                    ax1.set_yticklabels(classes_uniques, fontsize=8)
+                    ax1.set_title(f"{cible_choisie} vs {cols_entree[0]}")
+                    ax1.set_xlabel(f"{cols_entree[0]} (variation {delta_pop_pct:+d}%)")
+                    ax1.grid(True, linestyle="--", alpha=0.4)
+                    st.pyplot(fig1)
+                    plt.close(fig1)
+
+                with g2:
+                    fig2, ax2 = plt.subplots(figsize=(6.5, 4.2))
+                    ax2.step(
+                        grille_dist * fact_dist,
+                        [map_cls[v] for v in pred_dist_lbl],
+                        where="mid",
+                        color="#dc2626",
+                        linewidth=2.5,
+                    )
+                    ax2.set_yticks(range(len(classes_uniques)))
+                    ax2.set_yticklabels(classes_uniques, fontsize=8)
+                    ax2.set_title(f"{cible_choisie} vs {cols_entree[2]}")
+                    ax2.set_xlabel(f"{cols_entree[2]} (variation {delta_dist_pct:+d}%)")
+                    ax2.grid(True, linestyle="--", alpha=0.4)
+                    st.pyplot(fig2)
+                    plt.close(fig2)
+
+                st.markdown("### 🗺️ Zonage croisé 2D (Population × Distance au réseau)")
+                P_grid, D_grid = np.meshgrid(
+                    np.linspace(pop_min * fact_pop, pop_max * fact_pop, 30),
+                    np.linspace(dist_min * fact_dist, dist_max * fact_dist, 30),
+                )
+                p_flat = P_grid.ravel()
+                d_flat = D_grid.ravel()
+                df_2d = pd.DataFrame(
+                    {
+                        cols_prep[0]: p_flat,
+                        cols_prep[1]: np.maximum(5.0, p_flat * ratio_mp),
+                        cols_prep[2]: d_flat,
+                    }
+                )
+                cls_2d = le_sens.inverse_transform(model_sens.predict(df_2d))
+                all_cls = sorted(list(set(cls_2d)))
+                cls_to_num = {c: i for i, c in enumerate(all_cls)}
+                Z_num = np.array([cls_to_num[c] for c in cls_2d]).reshape(P_grid.shape)
+
+                fig3, ax3 = plt.subplots(figsize=(8.0, 4.2))
+                im3 = ax3.imshow(
+                    Z_num,
+                    origin="lower",
+                    aspect="auto",
+                    extent=[
+                        p_flat.min(),
+                        p_flat.max(),
+                        d_flat.min(),
+                        d_flat.max(),
+                    ],
+                    cmap="Set2",
+                )
+                cbar = plt.colorbar(im3, ax=ax3, ticks=range(len(all_cls)))
+                cbar.ax.set_yticklabels(all_cls, fontsize=8)
+                ax3.set_title(f"Zonage {cible_choisie} selon {cols_entree[0]} et {cols_entree[2]}")
+                ax3.set_xlabel(f"{cols_entree[0]} (variation {delta_pop_pct:+d}%)")
+                ax3.set_ylabel(f"{cols_entree[2]} (variation {delta_dist_pct:+d}%)")
+                st.pyplot(fig3)
+                plt.close(fig3)
+
+    # =========================================================================
+    # ONGLET 4 : BENCHMARK & ÉVALUATION (CV)
     # =========================================================================
     with tab_bench:
         col1, col2 = st.columns(2)
@@ -927,7 +1302,7 @@ if df is not None:
         )
 
     # =========================================================================
-    # ONGLET 4 : APERÇU DE LA BASE D'ENTRAÎNEMENT
+    # ONGLET 5 : APERÇU DE LA BASE D'ENTRAÎNEMENT
     # =========================================================================
     with tab_data:
         st.subheader("📋 Données d'entraînement")
