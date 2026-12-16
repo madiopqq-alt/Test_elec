@@ -1,5 +1,5 @@
 streamlit
-matplotlib
+matplotlib.pyplot
 scikit-learn
 pandas
 numpy
