@@ -3,6 +3,8 @@ import os
 import numpy as np
 import pandas as pd
 import streamlit as st
+import /usr/local/bin/python -m pip install --upgrade pip
+/usr/local/bin/python -m pip install streamlit pandas numpy scikit-learn openpyxl as sk
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import (
     ExtraTreesClassifier,
