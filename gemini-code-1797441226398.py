@@ -1162,103 +1162,58 @@ if df is not None:
                 )
                 Z_2d = model_sens.predict(df_2d).reshape(P_grid.shape)
 
-                fig3, ax3 = plt.subplots(figsize=(8.0, 4.2))
+                fig3, ax3 = plt.subplots(figsize=(8.5, 4.5))
                 hm = ax3.contourf(P_grid, D_grid, Z_2d, levels=15, cmap="YlGnBu")
                 cbar = plt.colorbar(hm, ax=ax3)
                 cbar.set_label(cible_choisie)
-                ax3.scatter(
-                    pop_s * fact_pop,
-                    dist_s * fact_dist,
-                    c="black",
-                    s=14,
-                    alpha=0.5,
-                    label="Villages (ajustés)",
+
+                col_sol = None
+                for c in df.columns:
+                    if "solution" in str(c).lower() or "techno" in str(c).lower():
+                        col_sol = c
+                        break
+                if col_sol is None and df.shape[1] > 4:
+                    col_sol = df.columns[4]
+
+                if col_sol is not None:
+                    sol_serie = df[col_sol].fillna("Non spécifiée").astype(str).str.strip()
+                    sol_uniques = sorted(sol_serie.unique().tolist())
+                    palette = plt.cm.get_cmap("tab10", max(len(sol_uniques), 1))
+                    for idx_s, sol_val in enumerate(sol_uniques):
+                        masque_s = (sol_serie == sol_val) & pop_s.notna() & dist_s.notna()
+                        if masque_s.any():
+                            ax3.scatter(
+                                pop_s.loc[masque_s] * fact_pop,
+                                dist_s.loc[masque_s] * fact_dist,
+                                color=palette(idx_s),
+                                edgecolor="black",
+                                linewidth=0.5,
+                                s=28,
+                                alpha=0.85,
+                                label=f"{sol_val}",
+                            )
+                else:
+                    ax3.scatter(
+                        pop_s * fact_pop,
+                        dist_s * fact_dist,
+                        c="black",
+                        s=18,
+                        alpha=0.6,
+                        label="Villages (ajustés)",
+                    )
+
+                ax3.set_title(
+                    f"Surface croisée : {cible_choisie} selon {cols_entree[0]} et {cols_entree[2]}"
                 )
-                ax3.set_title(f"Surface croisée : {cible_choisie} selon {cols_entree[0]} et {cols_entree[2]}")
                 ax3.set_xlabel(f"{cols_entree[0]} (variation {delta_pop_pct:+d}%)")
                 ax3.set_ylabel(f"{cols_entree[2]} (variation {delta_dist_pct:+d}%)")
-                ax3.legend(fontsize=8)
-                st.pyplot(fig3)
-                plt.close(fig3)
-
-            else:
-                # Classification : catégories prédites sur la grille Population et Distance
-                pred_pop_lbl = le_sens.inverse_transform(model_sens.predict(df_courbe_pop))
-                pred_dist_lbl = le_sens.inverse_transform(model_sens.predict(df_courbe_dist))
-                classes_uniques = list(dict.fromkeys(list(pred_pop_lbl) + list(pred_dist_lbl)))
-                map_cls = {c: idx for idx, c in enumerate(classes_uniques)}
-
-                with g1:
-                    fig1, ax1 = plt.subplots(figsize=(6.5, 4.2))
-                    ax1.step(
-                        grille_pop * fact_pop,
-                        [map_cls[v] for v in pred_pop_lbl],
-                        where="mid",
-                        color="#2563eb",
-                        linewidth=2.5,
-                    )
-                    ax1.set_yticks(range(len(classes_uniques)))
-                    ax1.set_yticklabels(classes_uniques, fontsize=8)
-                    ax1.set_title(f"{cible_choisie} vs {cols_entree[0]}")
-                    ax1.set_xlabel(f"{cols_entree[0]} (variation {delta_pop_pct:+d}%)")
-                    ax1.grid(True, linestyle="--", alpha=0.4)
-                    st.pyplot(fig1)
-                    plt.close(fig1)
-
-                with g2:
-                    fig2, ax2 = plt.subplots(figsize=(6.5, 4.2))
-                    ax2.step(
-                        grille_dist * fact_dist,
-                        [map_cls[v] for v in pred_dist_lbl],
-                        where="mid",
-                        color="#dc2626",
-                        linewidth=2.5,
-                    )
-                    ax2.set_yticks(range(len(classes_uniques)))
-                    ax2.set_yticklabels(classes_uniques, fontsize=8)
-                    ax2.set_title(f"{cible_choisie} vs {cols_entree[2]}")
-                    ax2.set_xlabel(f"{cols_entree[2]} (variation {delta_dist_pct:+d}%)")
-                    ax2.grid(True, linestyle="--", alpha=0.4)
-                    st.pyplot(fig2)
-                    plt.close(fig2)
-
-                st.markdown("### 🗺️ Zonage croisé 2D (Population × Distance au réseau)")
-                P_grid, D_grid = np.meshgrid(
-                    np.linspace(pop_min * fact_pop, pop_max * fact_pop, 30),
-                    np.linspace(dist_min * fact_dist, dist_max * fact_dist, 30),
+                ax3.legend(
+                    title="Solution technique",
+                    fontsize=8,
+                    title_fontsize=8,
+                    loc="upper right",
+                    framealpha=0.9,
                 )
-                p_flat = P_grid.ravel()
-                d_flat = D_grid.ravel()
-                df_2d = pd.DataFrame(
-                    {
-                        cols_prep[0]: p_flat,
-                        cols_prep[1]: np.maximum(5.0, p_flat * ratio_mp),
-                        cols_prep[2]: d_flat,
-                    }
-                )
-                cls_2d = le_sens.inverse_transform(model_sens.predict(df_2d))
-                all_cls = sorted(list(set(cls_2d)))
-                cls_to_num = {c: i for i, c in enumerate(all_cls)}
-                Z_num = np.array([cls_to_num[c] for c in cls_2d]).reshape(P_grid.shape)
-
-                fig3, ax3 = plt.subplots(figsize=(8.0, 4.2))
-                im3 = ax3.imshow(
-                    Z_num,
-                    origin="lower",
-                    aspect="auto",
-                    extent=[
-                        p_flat.min(),
-                        p_flat.max(),
-                        d_flat.min(),
-                        d_flat.max(),
-                    ],
-                    cmap="Set2",
-                )
-                cbar = plt.colorbar(im3, ax=ax3, ticks=range(len(all_cls)))
-                cbar.ax.set_yticklabels(all_cls, fontsize=8)
-                ax3.set_title(f"Zonage {cible_choisie} selon {cols_entree[0]} et {cols_entree[2]}")
-                ax3.set_xlabel(f"{cols_entree[0]} (variation {delta_pop_pct:+d}%)")
-                ax3.set_ylabel(f"{cols_entree[2]} (variation {delta_dist_pct:+d}%)")
                 st.pyplot(fig3)
                 plt.close(fig3)
 
