@@ -892,6 +892,8 @@ if df is not None:
             st.markdown(f"### Résultats pour **{nom_vil_sim}**")
 
             indices_clf = [i for i in [4, 12] if i < df.shape[1]]
+            solution_predite = ""
+
             if indices_clf:
                 cols_res_clf = st.columns(len(indices_clf))
                 for col_ui, idx_col in zip(cols_res_clf, indices_clf):
@@ -910,12 +912,29 @@ if df is not None:
                         X_full.loc[masque_y], n_estimators, max_depth, svc_c
                     )[nom_choisi]
                     clf.fit(X_full.loc[masque_y], y_enc)
-                    pred_label = le.inverse_transform(clf.predict(X_new))[0]
-                    col_ui.metric(label=f"{cible} ({nom_choisi})", value=str(pred_label))
+                    pred_label = str(le.inverse_transform(clf.predict(X_new))[0])
+
+                    if idx_col == 4:
+                        solution_predite = pred_label
+
+                    col_ui.metric(label=f"{cible} ({nom_choisi})", value=pred_label)
+
+            sol_low = solution_predite.lower()
+            if "centrale solaire" in sol_low or "solaire" in sol_low or "pv" in sol_low:
+                unite_puissance = "Puissance (kWc)"
+            elif (
+                "réseau mt" in sol_low
+                or "reseau mt" in sol_low
+                or "hta" in sol_low
+                or "mt" in sol_low
+            ):
+                unite_puissance = "Puissance (kVA)"
+            else:
+                unite_puissance = "Puissance"
 
             res_reg_pred = []
             for idx_col in range(5, df.shape[1]):
-                cible = str(df.columns[idx_col])
+                cible_orig = str(df.columns[idx_col])
                 y_serie = pd.to_numeric(
                     df.iloc[:, idx_col]
                     .astype(str)
@@ -927,15 +946,25 @@ if df is not None:
                 if masque_y.sum() < 2:
                     continue
                 y_reg = y_serie.loc[masque_y].astype(float)
-                nom_choisi = meilleurs_reg.get(cible, "Random Forest")
+                nom_choisi = meilleurs_reg.get(cible_orig, "Random Forest")
                 reg = construire_modeles_reg(
                     X_full.loc[masque_y], n_estimators, max_depth, svr_c
                 )[nom_choisi]
                 reg.fit(X_full.loc[masque_y], y_reg)
                 pred_val = float(reg.predict(X_new)[0])
+
+                if (
+                    "puissance" in cible_orig.lower()
+                    or "kwc" in cible_orig.lower()
+                    or "kva" in cible_orig.lower()
+                ):
+                    cible_affichee = unite_puissance
+                else:
+                    cible_affichee = cible_orig
+
                 res_reg_pred.append(
                     {
-                        "Indicateur": cible,
+                        "Indicateur": cible_affichee,
                         "Modèle utilisé": nom_choisi,
                         "Valeur Prédite": round(pred_val, 4),
                     }
