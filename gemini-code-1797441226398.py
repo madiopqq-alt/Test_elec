@@ -1207,7 +1207,7 @@ if df is not None:
                 if col_sol is not None:
                     sol_serie = df[col_sol].fillna("Non spécifiée").astype(str).str.strip()
                     sol_uniques = sorted(sol_serie.unique().tolist())
-                    palette = plt.cm.get_cmap("tab10", max(len(sol_uniques), 1))
+                    palette = plt.colormaps["tab10"]
                     for idx_s, sol_val in enumerate(sol_uniques):
                         masque_s = (sol_serie == sol_val) & pop_s.notna() & dist_s.notna()
                         if masque_s.any():
