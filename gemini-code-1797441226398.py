@@ -166,7 +166,6 @@ def generer_fichier_exemple_villages() -> pd.DataFrame:
 def _preparer_X(df_in: pd.DataFrame) -> pd.DataFrame:
     """Extrait les colonnes d'entrée (indices 1, 2, 3) et convertit proprement les nombres/textes."""
     X_raw = df_in.iloc[:, [1, 2, 3]].copy()
-    # Garantit des noms de colonnes uniques et de type str
     X_raw.columns = [f"{str(c).strip()}_{i}" for i, c in enumerate(X_raw.columns)]
 
     for col in X_raw.columns:
@@ -368,7 +367,6 @@ def evaluer_modeles_v2(
     meilleurs_reg = {}
     avertissements = []
 
-    # Supprime les lignes où toutes les entrées X sont NaN
     masque_x_valide = ~X.isna().all(axis=1)
 
     # 1) Classification : Col 5 (indice 4) et Col 13 (indice 12)
