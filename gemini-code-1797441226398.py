@@ -11,7 +11,7 @@ from sklearn.ensemble import (
     RandomForestRegressor,
 )
 from sklearn.impute import SimpleImputer
-from sklearn.linear_model import Ridge
+from sklearn.linear_model import LinearRegression, LogisticRegression, Ridge
 from sklearn.metrics import (
     accuracy_score,
     f1_score,
@@ -20,9 +20,11 @@ from sklearn.metrics import (
     root_mean_squared_error,
 )
 from sklearn.model_selection import KFold, StratifiedKFold, cross_val_predict, cross_val_score
+from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import LabelEncoder, OneHotEncoder, StandardScaler
 from sklearn.svm import SVC, SVR
+from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
 # Modèles optionnels : XGBoost & LightGBM
 try:
@@ -61,8 +63,9 @@ st.set_page_config(
 st.title("⚡ Outil d'Aide à la Décision — Électrification Rurale (CAPEX / LCOE / TRI)")
 st.markdown(
     "Évaluation comparative des modèles de Machine Learning (RF, ExtraTrees, SVC/SVR, "
-    "**XGBoost**, **LightGBM**), métriques détaillées du meilleur modèle, simulation unitaire, "
-    "**planification par lot**, **distributions par technologie** et **analyse croisée / sensibilité**."
+    "Linéaire / Régression Logistique, KNN, Arbre de Décision, **XGBoost**, **LightGBM**), "
+    "métriques détaillées du meilleur modèle, simulation unitaire, **planification par lot**, "
+    "**distributions par technologie** et **analyse croisée / sensibilité**."
 )
 
 if not HAS_XGB or not HAS_LGBM:
@@ -180,73 +183,13 @@ def generer_fichier_exemple_villages() -> pd.DataFrame:
     return pd.DataFrame(
         {
             "Village": [
-                "Ndindy",
-                "Keur Moussa",
-                "Thiès Peulh",
-                "Mbodiène",
-                "Guinguinéo Sud",
-                "Kaffrine Nord",
-                "Podor Est",
-                "Bignona Ouest",
-                "Tambacounda Centre",
-                "Linguère Nord",
-                "Mbour Sud",
-                "Fatick Est",
-                "Sédhiou Nord",
-                "Kédougou Est",
-                "Matam Sud",
+                "Ndindy", "Keur Moussa", "Thiès Peulh", "Mbodiène", "Guinguinéo Sud",
+                "Kaffrine Nord", "Podor Est", "Bignona Ouest", "Tambacounda Centre", "Linguère Nord",
+                "Mbour Sud", "Fatick Est", "Sédhiou Nord", "Kédougou Est", "Matam Sud",
             ],
-            "Pop": [
-                420,
-                1350,
-                2850,
-                640,
-                890,
-                1720,
-                510,
-                1120,
-                3400,
-                760,
-                2150,
-                980,
-                1490,
-                580,
-                1920,
-            ],
-            "Ménage": [
-                48,
-                152,
-                315,
-                72,
-                98,
-                195,
-                58,
-                128,
-                380,
-                85,
-                240,
-                110,
-                168,
-                65,
-                215,
-            ],
-            "Distance MT (km)": [
-                14.5,
-                3.2,
-                1.1,
-                9.8,
-                16.4,
-                6.5,
-                22.0,
-                11.3,
-                0.8,
-                19.5,
-                2.4,
-                8.7,
-                13.1,
-                24.6,
-                5.4,
-            ],
+            "Pop": [420, 1350, 2850, 640, 890, 1720, 510, 1120, 3400, 760, 2150, 980, 1490, 580, 1920],
+            "Ménage": [48, 152, 315, 72, 98, 195, 58, 128, 380, 85, 240, 110, 168, 65, 215],
+            "Distance MT (km)": [14.5, 3.2, 1.1, 9.8, 16.4, 6.5, 22.0, 11.3, 0.8, 19.5, 2.4, 8.7, 13.1, 24.6, 5.4],
         }
     )
 
@@ -315,7 +258,12 @@ def _construire_preprocessor(X: pd.DataFrame) -> ColumnTransformer:
 
 
 def construire_modeles_clf(
-    X_ref: pd.DataFrame, n_est: int, m_depth: int, c_svc: float, n_classes: int = 2
+    X_ref: pd.DataFrame,
+    n_est: int,
+    m_depth: int,
+    c_svc: float,
+    k_neighbors: int = 5,
+    n_classes: int = 2,
 ):
     prep = _construire_preprocessor(X_ref)
     modeles = {
@@ -355,6 +303,38 @@ def construire_modeles_clf(
                     SVC(
                         C=c_svc,
                         gamma="scale",
+                        class_weight="balanced",
+                        random_state=42,
+                    ),
+                ),
+            ]
+        ),
+        "Régression Logistique": Pipeline(
+            [
+                ("prep", prep),
+                (
+                    "clf",
+                    LogisticRegression(
+                        max_iter=1000,
+                        class_weight="balanced",
+                        random_state=42,
+                    ),
+                ),
+            ]
+        ),
+        "KNN": Pipeline(
+            [
+                ("prep", prep),
+                ("clf", KNeighborsClassifier(n_neighbors=k_neighbors)),
+            ]
+        ),
+        "Arbre de Décision": Pipeline(
+            [
+                ("prep", prep),
+                (
+                    "clf",
+                    DecisionTreeClassifier(
+                        max_depth=m_depth,
                         class_weight="balanced",
                         random_state=42,
                     ),
@@ -409,7 +389,13 @@ def construire_modeles_clf(
     return modeles
 
 
-def construire_modeles_reg(X_ref: pd.DataFrame, n_est: int, m_depth: int, c_svr: float):
+def construire_modeles_reg(
+    X_ref: pd.DataFrame,
+    n_est: int,
+    m_depth: int,
+    c_svr: float,
+    k_neighbors: int = 5,
+):
     prep = _construire_preprocessor(X_ref)
     modeles = {
         "Random Forest": Pipeline(
@@ -433,6 +419,27 @@ def construire_modeles_reg(X_ref: pd.DataFrame, n_est: int, m_depth: int, c_svr:
             [
                 ("prep", prep),
                 ("reg", SVR(kernel="rbf", C=c_svr, epsilon=0.1)),
+            ]
+        ),
+        "Modèle Linéaire": Pipeline(
+            [
+                ("prep", prep),
+                ("reg", LinearRegression()),
+            ]
+        ),
+        "KNN": Pipeline(
+            [
+                ("prep", prep),
+                ("reg", KNeighborsRegressor(n_neighbors=k_neighbors)),
+            ]
+        ),
+        "Arbre de Décision": Pipeline(
+            [
+                ("prep", prep),
+                (
+                    "reg",
+                    DecisionTreeRegressor(max_depth=m_depth, random_state=42),
+                ),
             ]
         ),
     }
@@ -555,6 +562,7 @@ with st.sidebar:
         "Nombre d'arbres (RF / ExtraTrees / XGB / LGBM)", 50, 500, 200, step=50
     )
     max_depth = st.slider("Profondeur maximale (max_depth)", 2, 20, 6)
+    k_neighbors = st.slider("Nombre de voisins (KNN)", 1, 25, 5)
     svc_c = st.number_input("Paramètre C (SVC)", min_value=0.1, max_value=100.0, value=10.0)
     svr_c = st.number_input("Paramètre C (SVR)", min_value=1.0, max_value=500.0, value=100.0)
 
@@ -566,6 +574,7 @@ def evaluer_modeles_final(
     m_depth: int,
     c_svc: float,
     c_svr: float,
+    k_nn: int,
     has_xgb: bool,
     has_lgbm: bool,
 ):
@@ -613,9 +622,10 @@ def evaluer_modeles_final(
             if min_classe >= 2
             else KFold(n_splits=n_splits, shuffle=True, random_state=42)
         )
+        k_eff = min(k_nn, max(1, len(y) - n_splits))
 
         modeles_clf = construire_modeles_clf(
-            X_sub, n_est, m_depth, c_svc, n_classes=n_classes
+            X_sub, n_est, m_depth, c_svc, k_neighbors=k_eff, n_classes=n_classes
         )
         scores_cible = {}
         metrics_par_modele = {}
@@ -671,8 +681,11 @@ def evaluer_modeles_final(
         y = y_serie.loc[masque_y].astype(float).reset_index(drop=True)
         n_splits_reg = min(5, len(y))
         kf = KFold(n_splits=n_splits_reg, shuffle=True, random_state=42)
+        k_eff = min(k_nn, max(1, len(y) - n_splits_reg))
 
-        modeles_reg = construire_modeles_reg(X_sub, n_est, m_depth, c_svr)
+        modeles_reg = construire_modeles_reg(
+            X_sub, n_est, m_depth, c_svr, k_neighbors=k_eff
+        )
         scores = {}
         metrics_reg_modele = {}
 
@@ -705,8 +718,11 @@ def evaluer_modeles_final(
             "RMSE": round(metrics_reg_modele[meilleur]["rmse"], 4),
             "MAE": round(metrics_reg_modele[meilleur]["mae"], 4),
             "R² RF": round(metrics_reg_modele.get("Random Forest", {}).get("r2", np.nan), 4),
+            "R² Linéaire": round(metrics_reg_modele.get("Modèle Linéaire", {}).get("r2", np.nan), 4),
             "R² Ridge": round(metrics_reg_modele.get("Ridge", {}).get("r2", np.nan), 4),
             "R² SVR": round(metrics_reg_modele.get("SVR (RBF)", {}).get("r2", np.nan), 4),
+            "R² KNN": round(metrics_reg_modele.get("KNN", {}).get("r2", np.nan), 4),
+            "R² Arbre": round(metrics_reg_modele.get("Arbre de Décision", {}).get("r2", np.nan), 4),
         }
         if has_xgb and "XGBoost" in metrics_reg_modele:
             row_reg["R² XGBoost"] = round(metrics_reg_modele["XGBoost"]["r2"], 4)
@@ -740,6 +756,7 @@ def executer_predictions_lot(
     m_depth: int,
     c_svc: float,
     c_svr: float,
+    k_nn: int,
 ) -> pd.DataFrame:
     """Entraîne les modèles sur df_train et prédit toutes les sorties pour df_villages_in,
     en conservant le nom exact et les valeurs de la colonne 1 de la base d'entraînement."""
@@ -802,9 +819,10 @@ def executer_predictions_lot(
         le = LabelEncoder()
         y_enc = le.fit_transform(y_raw)
         X_tr_sub = X_train.loc[masque_y]
+        k_eff = min(k_nn, max(1, len(X_tr_sub) - 1))
 
         modeles_clf = construire_modeles_clf(
-            X_tr_sub, n_est, m_depth, c_svc, n_classes=len(le.classes_)
+            X_tr_sub, n_est, m_depth, c_svc, k_neighbors=k_eff, n_classes=len(le.classes_)
         )
         nom_choisi = (
             meilleurs_clf.get(cible, "Random Forest")
@@ -835,8 +853,11 @@ def executer_predictions_lot(
 
         y_reg = y_serie.loc[masque_y].astype(float)
         X_tr_sub = X_train.loc[masque_y]
+        k_eff = min(k_nn, max(1, len(X_tr_sub) - 1))
 
-        modeles_reg = construire_modeles_reg(X_tr_sub, n_est, m_depth, c_svr)
+        modeles_reg = construire_modeles_reg(
+            X_tr_sub, n_est, m_depth, c_svr, k_neighbors=k_eff
+        )
         nom_choisi = (
             meilleurs_reg.get(cible, "Random Forest")
             if strategie_modele == "Meilleur modèle par cible (Auto)"
@@ -862,6 +883,7 @@ def preparer_modele_sensibilite(
     m_depth: int,
     c_svc: float,
     c_svr: float,
+    k_nn: int,
     meilleur_nom: str,
 ):
     """Entraîne le modèle sélectionné sur la variable cible choisie et retourne les données utiles."""
@@ -892,8 +914,9 @@ def preparer_modele_sensibilite(
         y_raw = serie_y.loc[masque].astype(str).str.strip()
         le = LabelEncoder()
         y_enc = le.fit_transform(y_raw)
+        k_eff = min(k_nn, max(1, len(X_tr) - 1))
         modeles_clf = construire_modeles_clf(
-            X_tr, n_est, m_depth, c_svc, n_classes=len(le.classes_)
+            X_tr, n_est, m_depth, c_svc, k_neighbors=k_eff, n_classes=len(le.classes_)
         )
         nom_effectif = meilleur_nom if meilleur_nom in modeles_clf else "Random Forest"
         model = modeles_clf[nom_effectif]
@@ -907,7 +930,10 @@ def preparer_modele_sensibilite(
         X_tr = X_full.loc[masque]
         y_enc = y_num.loc[masque].astype(float)
         le = None
-        modeles_reg = construire_modeles_reg(X_tr, n_est, m_depth, c_svr)
+        k_eff = min(k_nn, max(1, len(X_tr) - 1))
+        modeles_reg = construire_modeles_reg(
+            X_tr, n_est, m_depth, c_svr, k_neighbors=k_eff
+        )
         nom_effectif = meilleur_nom if meilleur_nom in modeles_reg else "Random Forest"
         model = modeles_reg[nom_effectif]
         model.fit(X_tr, y_enc)
@@ -950,7 +976,7 @@ if df is not None:
         metriques_reg,
         avertissements,
     ) = evaluer_modeles_final(
-        df, n_estimators, max_depth, svc_c, svr_c, HAS_XGB, HAS_LGBM
+        df, n_estimators, max_depth, svc_c, svr_c, k_neighbors, HAS_XGB, HAS_LGBM
     )
 
     if avertissements:
@@ -1092,6 +1118,7 @@ if df is not None:
                     m_depth=max_depth,
                     c_svc=svc_c,
                     c_svr=svr_c,
+                    k_nn=k_neighbors,
                 )
 
                 st.markdown("### 📊 Synthèse des résultats")
@@ -1198,6 +1225,7 @@ if df is not None:
                 m_depth=max_depth,
                 c_svc=svc_c,
                 c_svr=svr_c,
+                k_nn=k_neighbors,
             )
 
             st.success(f"Résultats de la simulation pour **{nom_vil_sim}** :")
@@ -1252,6 +1280,7 @@ if df is not None:
                 m_depth=max_depth,
                 c_svc=svc_c,
                 c_svr=svr_c,
+                k_nn=k_neighbors,
                 meilleur_nom=meilleur_nom,
             )
             nom_modele_aff = pack["nom_effectif"]
